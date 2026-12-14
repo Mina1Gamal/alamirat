@@ -48,10 +48,11 @@ tbody tr:hover{background:#f8f9fa;cursor:pointer}
 .status-delivered{background:#d1e7dd;color:#0a3622}
 .status-cancelled{background:#f8d7da;color:#721c24}
 .btn{padding:8px 14px;border-radius:8px;font-size:13px;font-weight:700;transition:.2s;cursor:pointer}
+.btn:disabled{opacity:.6;cursor:not-allowed}
 .btn-primary{background:var(--accent);color:#fff}
-.btn-primary:hover{background:#d63851}
+.btn-primary:hover:not(:disabled){background:#d63851}
 .btn-secondary{background:var(--border);color:var(--primary)}
-.btn-secondary:hover{background:#ddd}
+.btn-secondary:hover:not(:disabled){background:#ddd}
 .btn-danger{background:var(--danger);color:#fff}
 .btn-sm{padding:6px 10px;font-size:12px}
 .empty-state{text-align:center;padding:60px 20px;color:var(--muted)}
@@ -91,6 +92,9 @@ tbody tr:hover{background:#f8f9fa;cursor:pointer}
 .type-badge{padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700;display:inline-block;margin-right:4px}
 .type-order{background:#e0f7fa;color:#006064}
 .type-instant{background:#e8f5e9;color:#1b5e20}
+.stock-flag{display:inline-block;padding:3px 10px;border-radius:8px;font-size:12px;font-weight:700;margin-bottom:12px}
+.stock-flag.deducted{background:#d1e7dd;color:#0f5132}
+.stock-flag.pending{background:#fff3cd;color:#664d03}
 </style>
 </head>
 <body>
@@ -217,10 +221,19 @@ let currentTab = "orders";
 let currentOrder = null;
 
 const STATUS_LABELS = {
-  new: "جديد", 
-  delivered: "تم التوصيل", 
+  new: "جديد",
+  delivered: "تم التوصيل",
   cancelled: "ملغي"
 };
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 function toast(msg, type="info") {
   const el = document.createElement("div");
@@ -252,10 +265,9 @@ onAuthStateChanged(auth, async (user) => {
   if (!user) { window.location.href = "admin-login.html"; return; }
   const ok = await isAdminUser(user.uid);
   if (!ok) { await signOut(auth); window.location.href = "admin-login.html"; return; }
-  
-  // ✅ ضبط الفلتر على "جديد" قبل تحميل البيانات
+
   document.getElementById("statusFilter").value = "new";
-  
+
   document.getElementById("authLoading").style.display = "none";
   document.getElementById("mainContent").style.display = "block";
   loadOrders();
@@ -288,7 +300,7 @@ function renderStats() {
   const countByStatus = (s) => allOrders.filter(o => o.status === s).length;
   const totalSales = allOrders.filter(o => o.status !== "cancelled").reduce((s, o) => s + (o.total || 0), 0);
   const totalItems = allOrders.filter(o => o.status !== "cancelled")
-    .reduce((s, o) => s + (o.items || []).reduce((x, i) => x + i.quantity, 0), 0);
+    .reduce((s, o) => s + (o.items || []).reduce((x, i) => x + Number(i.quantity || 0), 0), 0);
 
   document.getElementById("statsGrid").innerHTML = `
     <div class="stat-card blue"><div class="stat-label">إجمالي الطلبات</div><div class="stat-value">${total}</div></div>
@@ -307,7 +319,7 @@ function getFilteredOrders() {
   const typeFilter = document.getElementById("typeFilter").value;
   const from = document.getElementById("dateFrom").value;
   const to = document.getElementById("dateTo").value;
-  
+
   return allOrders.filter(o => {
     if (search) {
       const inOrderNum = (o.orderNumber || "").toLowerCase().includes(search);
@@ -316,8 +328,7 @@ function getFilteredOrders() {
       if (!inOrderNum && !inName && !inPhone) return false;
     }
     if (status && o.status !== status) return false;
-    
-    // فلتر نوع الطلب
+
     if (typeFilter !== "all") {
       const hasOrderItem = (o.items || []).some(i => i.type === "order");
       const hasInstantItem = (o.items || []).some(i => i.type !== "order");
@@ -342,16 +353,16 @@ function renderOrdersTable() {
     return;
   }
   tbody.innerHTML = rows.map(o => {
-    const itemCount = (o.items || []).reduce((s, i) => s + i.quantity, 0);
-    return `<tr onclick="window.openOrderDetail('${o.id}')">
-      <td><strong>${o.orderNumber || o.id.slice(0,8)}</strong></td>
-      <td>${o.customerName || "—"}</td>
-      <td dir="ltr" style="text-align:right">${o.phone || "—"}</td>
+    const itemCount = (o.items || []).reduce((s, i) => s + Number(i.quantity || 0), 0);
+    return `<tr onclick="window.openOrderDetail('${escapeHtml(o.id)}')">
+      <td><strong>${escapeHtml(o.orderNumber || o.id.slice(0,8))}</strong></td>
+      <td>${escapeHtml(o.customerName || "—")}</td>
+      <td dir="ltr" style="text-align:right">${escapeHtml(o.phone || "—")}</td>
       <td style="font-size:12px">${formatDate(o.createdAt)}</td>
       <td>${itemCount}</td>
       <td><strong>${formatPrice(o.total)}</strong></td>
-      <td><span class="status-badge status-${o.status}">${STATUS_LABELS[o.status] || o.status}</span></td>
-      <td><button class="btn btn-primary btn-sm" onclick="event.stopPropagation();window.openOrderDetail('${o.id}')">عرض</button></td>
+      <td><span class="status-badge status-${escapeHtml(o.status)}">${escapeHtml(STATUS_LABELS[o.status] || o.status)}</span></td>
+      <td><button class="btn btn-primary btn-sm" onclick="event.stopPropagation();window.openOrderDetail('${escapeHtml(o.id)}')">عرض</button></td>
     </tr>`;
   }).join("");
 }
@@ -362,33 +373,37 @@ window.openOrderDetail = function(id) {
   if (!o) return;
   currentOrder = o;
   const items = o.items || [];
-  const itemCount = items.reduce((s, i) => s + i.quantity, 0);
-  
+  const itemCount = items.reduce((s, i) => s + Number(i.quantity || 0), 0);
+  const stockDeducted = o.stockDeducted === true;
+
   document.getElementById("orderDetailContent").innerHTML = `
-    <h2>📋 طلب ${o.orderNumber || o.id.slice(0,8)}</h2>
+    <h2>📋 طلب ${escapeHtml(o.orderNumber || o.id.slice(0,8))}</h2>
+    <div class="stock-flag ${stockDeducted ? "deducted" : "pending"}">
+      ${stockDeducted ? "✓ تم خصم المخزون لهذا الطلب" : "⏳ لم يُخصم المخزون بعد (يُخصم عند التوصيل)"}
+    </div>
 
     <div class="detail-section">
       <h3>👤 بيانات العميل</h3>
-      <div class="detail-row"><span>الاسم:</span><span>${o.customerName}</span></div>
-      <div class="detail-row"><span>الهاتف:</span><span dir="ltr">${o.phone}</span></div>
-      ${o.alternativePhone ? `<div class="detail-row"><span>هاتف بديل:</span><span dir="ltr">${o.alternativePhone}</span></div>` : ""}
-      <div class="detail-row"><span>المحافظة:</span><span>${o.governorate}</span></div>
-      <div class="detail-row"><span>المدينة:</span><span>${o.city}</span></div>
-      <div class="detail-row"><span>العنوان:</span><span style="text-align:left;max-width:60%">${o.address}</span></div>
-      ${o.notes ? `<div class="detail-row"><span>ملاحظات العميل:</span><span style="text-align:left;max-width:60%">${o.notes}</span></div>` : ""}
+      <div class="detail-row"><span>الاسم:</span><span>${escapeHtml(o.customerName)}</span></div>
+      <div class="detail-row"><span>الهاتف:</span><span dir="ltr">${escapeHtml(o.phone)}</span></div>
+      ${o.alternativePhone ? `<div class="detail-row"><span>هاتف بديل:</span><span dir="ltr">${escapeHtml(o.alternativePhone)}</span></div>` : ""}
+      <div class="detail-row"><span>المحافظة:</span><span>${escapeHtml(o.governorate)}</span></div>
+      <div class="detail-row"><span>المدينة:</span><span>${escapeHtml(o.city)}</span></div>
+      <div class="detail-row"><span>العنوان:</span><span style="text-align:left;max-width:60%">${escapeHtml(o.address)}</span></div>
+      ${o.notes ? `<div class="detail-row"><span>ملاحظات العميل:</span><span style="text-align:left;max-width:60%">${escapeHtml(o.notes)}</span></div>` : ""}
     </div>
 
     <div class="detail-section">
       <h3>🛍️ المنتجات (${itemCount} قطعة)</h3>
       ${items.map(i => `
         <div class="order-item-row">
-          <div class="order-item-img"><img src="${i.productImage || 'https://via.placeholder.com/60'}"></div>
+          <div class="order-item-img"><img src="${escapeHtml(i.productImage || 'https://via.placeholder.com/60')}" alt=""></div>
           <div class="order-item-info">
             <div class="order-item-name">
-              ${i.productName}
+              ${escapeHtml(i.productName)}
               ${i.type === "order" ? '<span class="type-badge type-order">أوردر</span>' : '<span class="type-badge type-instant">مخزن</span>'}
             </div>
-            <div class="order-item-variant">${i.size} / ${i.color} × ${i.quantity}</div>
+            <div class="order-item-variant">${escapeHtml(i.size)} / ${escapeHtml(i.color)} × ${Number(i.quantity || 0)}</div>
           </div>
           <div style="text-align:left;font-size:13px">
             <div>${formatPrice(i.unitPrice)}</div>
@@ -402,7 +417,7 @@ window.openOrderDetail = function(id) {
       <h3>💰 ملخص الطلب</h3>
       <div class="detail-row"><span>المجموع الفرعي:</span><span>${formatPrice(o.subtotal)}</span></div>
       <div class="detail-row" style="font-size:18px;padding-top:10px;border-top:1px solid var(--border);margin-top:6px"><span style="color:var(--primary);font-weight:900">الإجمالي:</span><span style="color:var(--accent);font-weight:900">${formatPrice(o.total)}</span></div>
-      <div class="detail-row" style="margin-top:10px"><span>طريقة الدفع:</span><span>${o.paymentMethod === "cod" ? "الدفع عند الاستلام" : o.paymentMethod}</span></div>
+      <div class="detail-row" style="margin-top:10px"><span>طريقة الدفع:</span><span>${o.paymentMethod === "cod" ? "الدفع عند الاستلام" : escapeHtml(o.paymentMethod)}</span></div>
     </div>
 
     <div class="detail-section">
@@ -412,7 +427,7 @@ window.openOrderDetail = function(id) {
           `<option value="${k}" ${o.status === k ? "selected" : ""}>${v}</option>`).join("")}
       </select>
       <h3 style="margin-top:16px">📝 ملاحظات إدارية</h3>
-      <textarea class="notes-input" id="adminNotesInput" placeholder="ملاحظات داخلية...">${o.adminNotes || ""}</textarea>
+      <textarea class="notes-input" id="adminNotesInput" placeholder="ملاحظات داخلية...">${escapeHtml(o.adminNotes || "")}</textarea>
       <div style="display:flex;gap:8px;margin-top:16px">
         <button class="btn btn-primary" style="flex:1;padding:12px" onclick="window.saveOrderChanges(event)">💾 حفظ التغييرات</button>
         <button class="btn btn-secondary" onclick="window.closeOrderModal()">إلغاء</button>
@@ -424,57 +439,123 @@ window.openOrderDetail = function(id) {
 
 window.closeOrderModal = () => document.getElementById("orderModal").classList.remove("active");
 
+// ============ SAVE ORDER & STOCK MANAGEMENT ============
+async function applyStockChangeInsideTransaction(tx, orderData, mode) {
+  // mode: "deduct" | "restore"
+  const stockItems = (orderData.items || []).filter(item => item.type !== "order");
+  if (!stockItems.length) return;
+
+  const uniqueProductIds = [...new Set(stockItems.map(i => i.productId).filter(Boolean))];
+  const productMap = new Map();
+
+  // قراءة جميع مستندات المنتجات أولاً قبل أي كتابة داخل المعاملة
+  for (const pid of uniqueProductIds) {
+    const pRef = doc(db, "products", pid);
+    const pSnap = await tx.get(pRef);
+    productMap.set(pid, { ref: pRef, snap: pSnap });
+  }
+
+  // التحقق من كفاية المخزون في حال الخصم
+  if (mode === "deduct") {
+    const shortages = [];
+    for (const item of stockItems) {
+      const entry = productMap.get(item.productId);
+      if (!entry || !entry.snap.exists()) {
+        shortages.push(`${item.productName} (${item.size}/${item.color}): المنتج غير موجود`);
+        continue;
+      }
+      const variants = entry.snap.data().variants || [];
+      const variant = variants.find(v => v.size === item.size && v.color === item.color);
+      const currentStock = variant ? Number(variant.stock || 0) : 0;
+      const needed = Number(item.quantity || 0);
+      if (currentStock < needed) {
+        shortages.push(`${item.productName} (${item.size}/${item.color}): المطلوب ${needed} والمتاح ${currentStock}`);
+      }
+    }
+    if (shortages.length > 0) {
+      throw new Error("المخزون غير كافٍ:\n" + shortages.join("\n"));
+    }
+  }
+
+  // حساب التعديلات لكل منتج
+  const updatedByProduct = new Map();
+  for (const item of stockItems) {
+    const entry = productMap.get(item.productId);
+    if (!entry || !entry.snap.exists()) continue;
+
+    const baseVariants = updatedByProduct.get(item.productId) || [...(entry.snap.data().variants || [])];
+    const delta = Number(item.quantity || 0);
+
+    const nextVariants = baseVariants.map(v => {
+      if (v.size === item.size && v.color === item.color) {
+        const curr = Number(v.stock || 0);
+        const nextStock = mode === "deduct" ? Math.max(0, curr - delta) : curr + delta;
+        return { ...v, stock: nextStock };
+      }
+      return v;
+    });
+
+    updatedByProduct.set(item.productId, nextVariants);
+  }
+
+  // كتابة تحديثات المنتجات
+  for (const [pid, nextVariants] of updatedByProduct.entries()) {
+    const entry = productMap.get(pid);
+    const newTotal = nextVariants.reduce((sum, v) => sum + Number(v.stock || 0), 0);
+    tx.update(entry.ref, {
+      variants: nextVariants,
+      totalStock: newTotal,
+      updatedAt: serverTimestamp()
+    });
+  }
+}
+
 window.saveOrderChanges = async (ev) => {
   if (!currentOrder) return;
   const newStatus = document.getElementById("newStatusSelect").value;
   const adminNotes = document.getElementById("adminNotesInput").value;
   const btn = ev.target;
-  btn.disabled = true; btn.textContent = "جاري الحفظ...";
+  btn.disabled = true;
+  btn.textContent = "جاري الحفظ...";
 
   try {
-    if (newStatus !== currentOrder.status) {
-      // إذا تم الإلغاء، نرجع المخزون (فقط للمنتجات التي ليست أوردر)
-      if (newStatus === "cancelled" && currentOrder.stockDeducted === true) {
-        for (const item of currentOrder.items) {
-          if (item.type === "order") continue; // لا نرجع مخزون منتجات الأوردر
-          
-          const pRef = doc(db, "products", item.productId);
-          await runTransaction(db, async (tx) => {
-            const pSnap = await tx.get(pRef);
-            if (!pSnap.exists()) return;
-            const p = pSnap.data();
-            const newVariants = p.variants.map(v => {
-              if (v.size === item.size && v.color === item.color) {
-                return { ...v, stock: v.stock + item.quantity };
-              }
-              return v;
-            });
-            tx.update(pRef, {
-              variants: newVariants,
-              totalStock: newVariants.reduce((s, v) => s + v.stock, 0),
-              updatedAt: serverTimestamp()
-            });
-          });
-        }
-        await updateDoc(doc(db, "orders", currentOrder.id), {
-          status: "cancelled", stockDeducted: false, adminNotes, updatedAt: serverTimestamp()
-        });
-      } else {
-        await updateDoc(doc(db, "orders", currentOrder.id), {
-          status: newStatus, adminNotes, updatedAt: serverTimestamp()
-        });
+    const orderRef = doc(db, "orders", currentOrder.id);
+
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) throw new Error("الطلب غير موجود");
+      const freshOrder = snap.data();
+      const alreadyDeducted = freshOrder.stockDeducted === true;
+
+      let nextStockDeducted = alreadyDeducted;
+
+      // عند التوصيل: خصم المخزون مرة واحدة إذا لم يُخصم مسبقاً
+      if (newStatus === "delivered" && !alreadyDeducted) {
+        await applyStockChangeInsideTransaction(tx, freshOrder, "deduct");
+        nextStockDeducted = true;
       }
-    } else {
-      await updateDoc(doc(db, "orders", currentOrder.id), {
-        adminNotes, updatedAt: serverTimestamp()
+
+      // عند الإلغاء: إرجاع المخزون إذا كان قد خُصم مسبقاً
+      if (newStatus === "cancelled" && alreadyDeducted) {
+        await applyStockChangeInsideTransaction(tx, freshOrder, "restore");
+        nextStockDeducted = false;
+      }
+
+      tx.update(orderRef, {
+        status: newStatus,
+        stockDeducted: nextStockDeducted,
+        adminNotes,
+        updatedAt: serverTimestamp()
       });
-    }
+    });
+
     toast("تم الحفظ بنجاح ✓", "success");
     window.closeOrderModal();
   } catch (err) {
     console.error(err);
     toast(err.message || "خطأ في الحفظ", "error");
-    btn.disabled = false; btn.textContent = "💾 حفظ التغييرات";
+    btn.disabled = false;
+    btn.textContent = "💾 حفظ التغييرات";
   }
 };
 
@@ -490,9 +571,9 @@ function populateDemandFilters() {
   const cSel = document.getElementById("demandColor");
   const sSel = document.getElementById("demandSize");
   const pVal = pSel.value, cVal = cSel.value, sVal = sSel.value;
-  pSel.innerHTML = '<option value="">الكل</option>' + [...products].sort().map(x => `<option>${x}</option>`).join("");
-  cSel.innerHTML = '<option value="">الكل</option>' + [...colors].sort().map(x => `<option>${x}</option>`).join("");
-  sSel.innerHTML = '<option value="">الكل</option>' + [...sizes].sort().map(x => `<option>${x}</option>`).join("");
+  pSel.innerHTML = '<option value="">الكل</option>' + [...products].sort().map(x => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join("");
+  cSel.innerHTML = '<option value="">الكل</option>' + [...colors].sort().map(x => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join("");
+  sSel.innerHTML = '<option value="">الكل</option>' + [...sizes].sort().map(x => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join("");
   pSel.value = pVal; cSel.value = cVal; sSel.value = sVal;
 }
 
@@ -518,7 +599,7 @@ function renderDemandTable() {
     if (!agg[key]) {
       agg[key] = { productName: i.productName, color: i.color, size: i.size, qty: 0, orderIds: new Set() };
     }
-    agg[key].qty += i.quantity;
+    agg[key].qty += Number(i.quantity || 0);
     agg[key].orderIds.add(o.id);
   }));
 
@@ -530,9 +611,9 @@ function renderDemandTable() {
   }
   tbody.innerHTML = rows.map(r => `
     <tr>
-      <td><strong>${r.productName}</strong></td>
-      <td>${r.color}</td>
-      <td><span style="background:var(--border);padding:2px 10px;border-radius:6px;font-weight:700">${r.size}</span></td>
+      <td><strong>${escapeHtml(r.productName)}</strong></td>
+      <td>${escapeHtml(r.color)}</td>
+      <td><span style="background:var(--border);padding:2px 10px;border-radius:6px;font-weight:700">${escapeHtml(r.size)}</span></td>
       <td><strong style="color:var(--accent);font-size:16px">${r.qty}</strong> قطعة</td>
       <td>${r.orderIds.size}</td>
     </tr>
@@ -540,6 +621,13 @@ function renderDemandTable() {
 }
 
 // ============ EVENTS ============
+document.getElementById("orderModal").addEventListener("click", (e) => {
+  if (e.target.id === "orderModal") window.closeOrderModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") window.closeOrderModal();
+});
+
 document.getElementById("searchInput").addEventListener("input", renderOrdersTable);
 document.getElementById("statusFilter").addEventListener("change", renderOrdersTable);
 document.getElementById("typeFilter").addEventListener("change", renderOrdersTable);
