@@ -64,12 +64,12 @@ input,select,textarea{font-family:inherit;font-size:14px}
   border-radius: 12px; 
   overflow: hidden; 
   background: #fff; 
-  margin: 0 auto 15px auto; /* لتوسيط الصورة */
+  margin: 0 auto 15px auto;
   display: flex; 
   align-items: center; 
   justify-content: center; 
   padding: 5px;
-  max-width: 280px; /* ✅ تحديد أقصى عرض للصورة لتبدو متناسقة */
+  max-width: 280px;
   width: 100%;
 }
 .main-image img{
@@ -77,7 +77,6 @@ input,select,textarea{font-family:inherit;font-size:14px}
   height: 100%; 
   object-fit: contain;
 }
-/* ✅ عرض الصور المصغرة كشبكة (4 في كل صف) */
 .thumbnails{
   display:grid; 
   grid-template-columns:repeat(4, 1fr); 
@@ -91,9 +90,6 @@ input,select,textarea{font-family:inherit;font-size:14px}
   overflow:hidden; 
   border:2px solid transparent; 
   cursor:pointer;
-}
-.thumb.active{
-  border-color:var(--accent);
 }
 .thumb.active{border-color:var(--accent)}
 .thumb img{width:100%;height:100%;object-fit:cover}
@@ -211,13 +207,23 @@ input,select,textarea{font-family:inherit;font-size:14px}
 
 <script type="module">
 import { db, auth, storeConfig } from "./firebase-config.js";
-import { collection, query, where, onSnapshot, doc, setDoc, runTransaction, serverTimestamp, getDoc } 
+import { collection, query, where, onSnapshot, doc, setDoc, serverTimestamp, getDoc } 
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
 let allProducts = [], filteredProducts = [], currentProduct = null;
 let selectedSize = null, selectedColor = null, selectedQty = 1;
 let cart = JSON.parse(localStorage.getItem("cart") || "[]");
+let isSubmittingOrder = false;
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 function toast(msg, type="info") {
   const el = document.createElement("div");
@@ -237,7 +243,7 @@ function updateCartBadge() {
 }
 function getVariantStock(product, size, color) {
   const v = (product.variants || []).find(x => x.size === size && x.color === color);
-  return v ? v.stock : 0;
+  return v ? Number(v.stock || 0) : 0;
 }
 
 // ============ التحقق من صلاحية الأدمن ============
@@ -247,15 +253,15 @@ onAuthStateChanged(auth, async (user) => {
     try {
       const snap = await getDoc(doc(db, "admins", user.uid));
       if (snap.exists() && snap.data().active === true) {
-        adminBtn.style.display = "flex"; // إظهار زر الإدارة
+        adminBtn.style.display = "flex";
       } else {
-        adminBtn.style.display = "none"; // إخفاء إذا كان مسجل ولكن ليس أدمن
+        adminBtn.style.display = "none";
       }
     } catch (e) {
       adminBtn.style.display = "none";
     }
   } else {
-    adminBtn.style.display = "none"; // إخفاء إذا لم يكن مسجل دخول
+    adminBtn.style.display = "none";
   }
 });
 
@@ -273,15 +279,27 @@ function loadProducts() {
 }
 
 function populateFilters() {
+  const prevType = document.getElementById("filterType").value;
+  const prevCat = document.getElementById("filterCategory").value;
+  const prevSize = document.getElementById("filterSize").value;
+  const prevColor = document.getElementById("filterColor").value;
+
   const types = [...new Set(allProducts.map(p => p.categoryType).filter(Boolean))];
   const cats = [...new Set(allProducts.map(p => p.category).filter(Boolean))];
   const sizes = [...new Set(allProducts.flatMap(p => p.sizes || []))];
   const colors = [...new Set(allProducts.flatMap(p => p.colors || []))];
-  
-  document.getElementById("filterType").innerHTML = '<option value="">الكل</option>' + types.map(t => `<option value="${t}">${t}</option>`).join("");
-  document.getElementById("filterCategory").innerHTML = '<option value="">الكل</option>' + cats.map(c => `<option value="${c}">${c}</option>`).join("");
-  document.getElementById("filterSize").innerHTML = '<option value="">الكل</option>' + sizes.map(s => `<option value="${s}">${s}</option>`).join("");
-  document.getElementById("filterColor").innerHTML = '<option value="">الكل</option>' + colors.map(c => `<option value="${c}">${c}</option>`).join("");
+
+  const buildOptions = (items, selectedVal) =>
+    '<option value="">الكل</option>' +
+    items.map(val => {
+      const safe = escapeHtml(val);
+      return `<option value="${safe}" ${val === selectedVal ? "selected" : ""}>${safe}</option>`;
+    }).join("");
+
+  document.getElementById("filterType").innerHTML = buildOptions(types, prevType);
+  document.getElementById("filterCategory").innerHTML = buildOptions(cats, prevCat);
+  document.getElementById("filterSize").innerHTML = buildOptions(sizes, prevSize);
+  document.getElementById("filterColor").innerHTML = buildOptions(colors, prevColor);
 }
 
 function applyFilters() {
@@ -293,7 +311,7 @@ function applyFilters() {
   const sort = document.getElementById("filterSort").value;
   
   filteredProducts = allProducts.filter(p => {
-    if (search && !p.name.toLowerCase().includes(search)) return false;
+    if (search && !(p.name || "").toLowerCase().includes(search)) return false;
     if (type && p.categoryType !== type) return false;
     if (cat && p.category !== cat) return false;
     if (size && !(p.sizes || []).includes(size)) return false;
@@ -317,8 +335,11 @@ function renderProducts() {
   grid.innerHTML = filteredProducts.map(p => {
     const price = getEffectivePrice(p);
     const hasDiscount = price < p.price;
-    const stock = p.totalStock || 0;
+    const stock = Number(p.totalStock || 0);
     const isOrder = p.type === "order";
+    const safeId = escapeHtml(p.id);
+    const safeName = escapeHtml(p.name);
+    const safeImg = escapeHtml((p.images || [])[0] || "https://via.placeholder.com/300x300?text=No+Image");
     
     let stockClass, stockText, btnText, btnDisabled;
     if (isOrder) {
@@ -333,20 +354,20 @@ function renderProducts() {
       btnDisabled = stock === 0;
     }
 
-    return `<div class="product-card" onclick="window.openProduct('${p.id}')">
+    return `<div class="product-card" onclick="window.openProduct('${safeId}')">
       <div class="product-img">
-        <img src="${(p.images || [])[0] || 'https://via.placeholder.com/300x300?text=No+Image'}" alt="${p.name}">
+        <img src="${safeImg}" alt="${safeName}">
         ${p.featured ? '<span class="featured-badge">⭐ مميز</span>' : ''}
         ${isOrder ? '<span class="order-badge">أوردر</span>' : ''}
         ${(!isOrder && stock === 0) ? '<div class="out-of-stock">نفذت الكمية</div>' : ''}
       </div>
       <div class="product-info">
-        <div class="product-name">${p.name}</div>
-        ${p.categoryType ? `<div class="product-sub">${p.categoryType} - ${p.category}</div>` : ''}
+        <div class="product-name">${safeName}</div>
+        ${p.categoryType ? `<div class="product-sub">${escapeHtml(p.categoryType)} - ${escapeHtml(p.category)}</div>` : ''}
         <div class="product-price"><span class="price-current">${formatPrice(price)}</span>${hasDiscount ? `<span class="price-old">${formatPrice(p.price)}</span>` : ''}</div>
-        <div class="product-meta">${(p.sizes || []).slice(0,4).map(s => `<span>${s}</span>`).join("")}</div>
+        <div class="product-meta">${(p.sizes || []).slice(0,4).map(s => `<span>${escapeHtml(s)}</span>`).join("")}</div>
         <span class="stock-status ${stockClass}">${stockText}</span>
-        <button class="add-btn" ${btnDisabled ? "disabled" : ""} onclick="event.stopPropagation();window.openProduct('${p.id}')">${btnText}</button>
+        <button class="add-btn" ${btnDisabled ? "disabled" : ""} onclick="event.stopPropagation();window.openProduct('${safeId}')">${btnText}</button>
       </div>
     </div>`;
   }).join("");
@@ -363,22 +384,22 @@ window.openProduct = function(id) {
   document.getElementById("productDetailContent").innerHTML = `
     <div class="product-detail">
       <div class="detail-images">
-        <div class="main-image"><img id="mainImg" src="${images[0]}"></div>
+        <div class="main-image"><img id="mainImg" src="${escapeHtml(images[0])}" alt="${escapeHtml(p.name)}"></div>
         <div class="thumbnails">
-          ${images.map((img,i) => `<div class="thumb ${i===0?'active':''}" onclick="window.changeMainImg(this,'${img}')"><img src="${img}"></div>`).join("")}
+          ${images.map((img,i) => `<div class="thumb ${i===0?'active':''}" onclick="window.changeMainImg(this,'${escapeHtml(img)}')"><img src="${escapeHtml(img)}" alt=""></div>`).join("")}
         </div>
       </div>
       <div class="detail-info">
-        <h2>${p.name}</h2>
-        ${p.categoryType ? `<span class="detail-sub">${p.categoryType} - ${p.category}</span>` : ''}
+        <h2>${escapeHtml(p.name)}</h2>
+        ${p.categoryType ? `<span class="detail-sub">${escapeHtml(p.categoryType)} - ${escapeHtml(p.category)}</span>` : ''}
         <div class="detail-price">${formatPrice(price)}${price < p.price ? ` <span style="font-size:16px;text-decoration:line-through;color:#999">${formatPrice(p.price)}</span>` : ''}</div>
-        <p style="color:#666;font-size:14px;margin-bottom:20px">${p.description || ''}</p>
+        <p style="color:#666;font-size:14px;margin-bottom:20px">${escapeHtml(p.description || '')}</p>
         
         <div class="option-group"><label class="option-label">اختر المقاس:</label>
-          <div class="option-buttons" id="sizeOptions">${(p.sizes || []).map(s => `<button class="option-btn" onclick="window.selectSize('${s}')">${s}</button>`).join("")}</div>
+          <div class="option-buttons" id="sizeOptions">${(p.sizes || []).map(s => `<button class="option-btn" onclick="window.selectSize('${escapeHtml(s)}')">${escapeHtml(s)}</button>`).join("")}</div>
         </div>
         <div class="option-group"><label class="option-label">اختر اللون:</label>
-          <div class="option-buttons" id="colorOptions">${(p.colors || []).map(c => `<button class="option-btn" onclick="window.selectColor('${c}')">${c}</button>`).join("")}</div>
+          <div class="option-buttons" id="colorOptions">${(p.colors || []).map(c => `<button class="option-btn" onclick="window.selectColor('${escapeHtml(c)}')">${escapeHtml(c)}</button>`).join("")}</div>
         </div>
         
         ${!isOrder ? `
@@ -458,23 +479,30 @@ window.changeQty = (delta) => {
 window.addSelectedToCart = () => {
   if (!selectedSize || !selectedColor) { toast("اختر المقاس واللون", "error"); return; }
   
-  if (currentProduct.type !== "order") {
-    const stock = getVariantStock(currentProduct, selectedSize, selectedColor);
-    if (stock < selectedQty) { toast("الكمية غير متاحة", "error"); return; }
-  }
-
   const existing = cart.find(i =>
     i.productId === currentProduct.id && i.size === selectedSize && i.color === selectedColor);
+  const currentInCart = existing ? existing.quantity : 0;
+
+  if (currentProduct.type !== "order") {
+    const stock = getVariantStock(currentProduct, selectedSize, selectedColor);
+    if (stock < currentInCart + selectedQty) {
+      toast("الكمية المطلوبة تتجاوز المتاح بالمخزن", "error");
+      return;
+    }
+  }
   
   if (existing) {
     existing.quantity += selectedQty;
   } else {
     cart.push({
-      productId: currentProduct.id, name: currentProduct.name,
+      productId: currentProduct.id,
+      name: currentProduct.name,
       image: (currentProduct.images || [])[0] || "",
       price: getEffectivePrice(currentProduct),
-      size: selectedSize, color: selectedColor, quantity: selectedQty,
-      type: currentProduct.type
+      size: selectedSize,
+      color: selectedColor,
+      quantity: selectedQty,
+      type: currentProduct.type || "stock"
     });
   }
   saveCart(); renderCart(); window.closeProductModal();
@@ -494,10 +522,10 @@ function renderCart() {
   }
   body.innerHTML = cart.map((item, idx) => `
     <div class="cart-item">
-      <div class="cart-item-img"><img src="${item.image || 'https://via.placeholder.com/80'}"></div>
+      <div class="cart-item-img"><img src="${escapeHtml(item.image || 'https://via.placeholder.com/80')}" alt=""></div>
       <div class="cart-item-info">
-        <div class="cart-item-name">${item.name} ${item.type === 'order' ? '<span style="color:#17a2b8;font-size:10px">(أوردر)</span>' : ''}</div>
-        <div class="cart-item-variant">${item.size} / ${item.color}</div>
+        <div class="cart-item-name">${escapeHtml(item.name)} ${item.type === 'order' ? '<span style="color:#17a2b8;font-size:10px">(أوردر)</span>' : ''}</div>
+        <div class="cart-item-variant">${escapeHtml(item.size)} / ${escapeHtml(item.color)}</div>
         <div class="cart-item-row">
           <div class="qty-selector" style="margin:0">
             <button class="qty-btn" style="width:28px;height:28px" onclick="window.updateCartQty(${idx},-1)">−</button>
@@ -524,6 +552,7 @@ function renderCart() {
 
 window.updateCartQty = (idx, delta) => {
   const item = cart[idx];
+  if (!item) return;
   let maxStock = 999;
   if (item.type !== "order") {
     const p = allProducts.find(x => x.id === item.productId);
@@ -536,10 +565,11 @@ window.removeFromCart = (idx) => { cart.splice(idx, 1); saveCart(); renderCart()
 
 window.openCheckout = () => {
   if (!cart.length) return;
+  isSubmittingOrder = false;
   document.getElementById("cartDrawer").classList.remove("open");
   
   const subtotal = cart.reduce((s, i) => s + i.price * i.quantity, 0);
-  const cities = storeConfig.minyaCities;
+  const cities = storeConfig.minyaCities || [];
   
   document.getElementById("checkoutContent").innerHTML = `
     <div class="checkout-form">
@@ -559,7 +589,7 @@ window.openCheckout = () => {
         <label>المدينة / المنطقة *</label>
         <select id="ckCity">
           <option value="">اختر المدينة / المركز</option>
-          ${cities.map(c => `<option value="${c}">${c}</option>`).join("")}
+          ${cities.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("")}
         </select>
         <div class="form-error" id="errCity">مطلوب</div>
       </div>
@@ -583,6 +613,9 @@ window.openCheckout = () => {
 window.closeCheckout = () => document.getElementById("checkoutModal").classList.remove("active");
 
 window.submitOrder = async () => {
+  if (isSubmittingOrder) return;
+  if (!cart.length) { toast("السلة فارغة", "error"); return; }
+
   const name = document.getElementById("ckName").value.trim();
   const phone = document.getElementById("ckPhone").value.trim();
   const altPhone = document.getElementById("ckAltPhone").value.trim();
@@ -603,10 +636,14 @@ window.submitOrder = async () => {
   if (!valid) { toast("يرجى تصحيح الأخطاء", "error"); return; }
   
   const btn = document.getElementById("submitOrderBtn");
-  btn.disabled = true; btn.textContent = "جاري إرسال الطلب...";
+  isSubmittingOrder = true;
+  btn.disabled = true;
+  btn.textContent = "جاري إرسال الطلب...";
+
+  const orderItemsSnapshot = [...cart];
   
   try {
-    const subtotal = cart.reduce((s, i) => s + i.price * i.quantity, 0);
+    const subtotal = orderItemsSnapshot.reduce((s, i) => s + i.price * i.quantity, 0);
     const shipping = 0;
     const total = subtotal;
     
@@ -616,45 +653,44 @@ window.submitOrder = async () => {
     const orderData = {
       orderId: orderRef.id,
       orderNumber,
-      customerName: name, phone, alternativePhone: altPhone,
-      governorate: gov, city, address, notes,
-      items: cart.map(i => ({
-        productId: i.productId, productName: i.name, productImage: i.image,
-        size: i.size, color: i.color, quantity: i.quantity,
-        unitPrice: i.price, subtotal: i.price * i.quantity,
-        type: i.type
+      customerName: name,
+      phone,
+      alternativePhone: altPhone,
+      governorate: gov,
+      city,
+      address,
+      notes,
+      items: orderItemsSnapshot.map(i => ({
+        productId: i.productId,
+        productName: i.name,
+        productImage: i.image,
+        size: i.size,
+        color: i.color,
+        quantity: i.quantity,
+        unitPrice: i.price,
+        subtotal: i.price * i.quantity,
+        type: i.type || "stock"
       })),
-      subtotal, shippingFee: shipping, total,
-      paymentMethod: "cod", status: "new", stockDeducted: true, adminNotes: "",
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+      subtotal,
+      shippingFee: shipping,
+      total,
+      paymentMethod: "cod",
+      status: "new",
+      stockDeducted: false, // يُخصم من لوحة الأدمن عند تأكيد الطلب
+      adminNotes: "",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
     };
 
+    // 1) حفظ الطلب في Firestore
     await setDoc(orderRef, orderData);
 
-    for (const item of cart) {
-      if (item.type === "order") continue;
-      
-      const pRef = doc(db, "products", item.productId);
-      await runTransaction(db, async (transaction) => {
-        const pSnap = await transaction.get(pRef);
-        if (!pSnap.exists()) return;
-        const p = pSnap.data();
-        const newVariants = p.variants.map(v => {
-          if (v.size === item.size && v.color === item.color) {
-            return { ...v, stock: Math.max(0, v.stock - item.quantity) };
-          }
-          return v;
-        });
-        transaction.update(pRef, {
-          variants: newVariants,
-          totalStock: newVariants.reduce((s, v) => s + v.stock, 0),
-          updatedAt: serverTimestamp()
-        });
-      });
-    }
-
-    cart = []; saveCart(); renderCart();
+    // 2) تفريغ السلة فوراً لمنع أي إرسال مكرر
+    cart = [];
+    saveCart();
+    renderCart();
     
+    // 3) عرض رسالة النجاح ورقم الطلب للعميل
     document.getElementById("checkoutContent").innerHTML = `
       <div style="padding:40px 24px;text-align:center">
         <div style="font-size:64px;margin-bottom:16px">✅</div>
@@ -662,17 +698,34 @@ window.submitOrder = async () => {
         <p style="color:#666;margin-bottom:20px">سنتواصل معك قريباً لتأكيد الطلب.</p>
         <div style="background:#f8f9fa;padding:20px;border-radius:12px;margin-bottom:20px">
           <div style="font-size:13px;color:#666;margin-bottom:4px">رقم الطلب</div>
-          <div style="font-size:24px;font-weight:900;color:#e94560">${orderNumber}</div>
+          <div style="font-size:24px;font-weight:900;color:#e94560">${escapeHtml(orderNumber)}</div>
         </div>
         <button class="checkout-btn" onclick="location.reload()">العودة للتسوق</button>
       </div>`;
       
   } catch (err) {
     console.error(err);
-    toast(err.message || "خطأ في إرسال الطلب", "error");
-    btn.disabled = false; btn.textContent = "تأكيد الطلب";
+    toast(err.message || "خطأ في إرسال الطلب، حاول مرة أخرى", "error");
+    isSubmittingOrder = false;
+    btn.disabled = false;
+    btn.textContent = "تأكيد الطلب";
   }
 };
+
+// إغلاق النوافذ المنبثقة عند الضغط خارج الصندوق أو زر Escape
+document.getElementById("productModal").addEventListener("click", (e) => {
+  if (e.target.id === "productModal") window.closeProductModal();
+});
+document.getElementById("checkoutModal").addEventListener("click", (e) => {
+  if (e.target.id === "checkoutModal" && !isSubmittingOrder) window.closeCheckout();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    window.closeProductModal();
+    if (!isSubmittingOrder) window.closeCheckout();
+    document.getElementById("cartDrawer").classList.remove("open");
+  }
+});
 
 document.getElementById("searchInput").addEventListener("input", applyFilters);
 document.getElementById("filterType").addEventListener("change", applyFilters);
